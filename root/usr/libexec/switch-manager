@@ -7,11 +7,13 @@ state=/var/run/switch-manager
 pw=/usr/share/passwall2/app.sh
 leds=/sys/class/leds
 inventory=/usr/libexec/switch-manager-inventory
+position=/usr/libexec/switch-manager-position
+source_tag=
 
 report() {
-	printf '%s %s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$event" "$1" > "$state/last.$$" &&
+	printf '%s %s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$source_tag$event" "$1" > "$state/last.$$" &&
 		mv -f "$state/last.$$" "$state/last"
-	logger -t switch-manager "$event $1"
+	logger -t switch-manager "$source_tag$event $1"
 }
 
 passwall2() {
@@ -48,6 +50,29 @@ show_led() {
 
 get_option() { uci -q get "switch_manager.main.$1"; }
 
+sync_enabled() {
+	[ "$(get_option enabled)" = 1 ] && [ "$(get_option boot_sync)" = 1 ]
+}
+
+# Delay only the boot worker. Manual events still run during the wait.
+boot_wait() {
+	sync_enabled || return 1
+	sleep 8
+	n=0
+	while [ "$(get_option target)" = init:tachyon ] && ! pidof tachyon >/dev/null 2>&1; do
+		sync_enabled || return 1
+		if [ "$n" -ge 25 ]; then
+			event=boot
+			report tachyon-daemon-off
+			return 1
+		fi
+		n=$((n + 1))
+		sleep 2
+	done
+	sleep 2
+	sync_enabled
+}
+
 apply_event() {
 	case "$event" in pressed|released) ;; *) return 1 ;; esac
 	choices=$("$inventory") || { report inventory-error; return 1; }
@@ -55,6 +80,10 @@ apply_event() {
 	if [ "$(get_option enabled)" != 1 ]; then report monitor; return 0; fi
 	target=$(get_option target)
 	action=$(get_option "$event")
+	if [ -n "$source_tag" ]; then
+		# Never replay one-shot restart commands on startup.
+		case "$action" in start|stop) ;; *) report skipped; return 0 ;; esac
+	fi
 	case "$action" in
 		none) report skipped; return 0 ;;
 		start|stop|restart) ;;
@@ -95,18 +124,43 @@ apply_event() {
 	fi
 }
 
-case "$1" in pressed|released) ;; *) exit 1 ;; esac
+case "$1" in pressed|released|boot) ;; *) exit 1 ;; esac
 mkdir -p "$state" || exit 1
-printf '%s\n' "$1" > "$state/request.$$" && mv -f "$state/request.$$" "$state/pending" || exit 1
+if [ "$1" = boot ]; then
+	boot_wait || exit 0
+	# A boot request cannot overwrite a queued physical change.
+	: > "$state/boot-request" || exit 1
+else
+	printf '%s\n' "$1" > "$state/request.$$" && mv -f "$state/request.$$" "$state/pending" || exit 1
+fi
 # One worker, latest position wins even if a service takes time to start.
 while mkdir "$state/lock" 2>/dev/null; do
 	trap 'rmdir "$state/lock" 2>/dev/null || :' EXIT
 	trap 'exit 1' INT TERM HUP
-	while mv "$state/pending" "$state/active" 2>/dev/null; do
-		read -r event < "$state/active"
+	while :; do
+		source_tag=
+		if mv "$state/pending" "$state/active" 2>/dev/null; then
+			rm -f "$state/boot-request"
+			read -r event < "$state/active"
+		elif [ -f "$state/boot-request" ]; then
+			rm -f "$state/boot-request"
+			sync_enabled || continue
+			event=boot
+			first=$("$position")
+			sleep 1
+			second=$("$position")
+			[ ! -f "$state/pending" ] || continue
+			sync_enabled || continue
+			case "$first:$second" in
+				pressed:pressed|released:released) event=$second; source_tag='boot ' ;;
+				*) report position-unknown; continue ;;
+			esac
+		else
+			break
+		fi
 		apply_event
 	done
 	rmdir "$state/lock" || exit 1
 	trap - EXIT INT TERM HUP
-	[ -f "$state/pending" ] || break
+	[ -f "$state/pending" ] || [ -f "$state/boot-request" ] || break
 done

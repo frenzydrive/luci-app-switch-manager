@@ -33,13 +33,14 @@ async function run(source) {
     let out = 'init:tachyon';
     const app = new Function('view','form','uci','fs','poll','E',source)(
         {extend: v => v}, {Map: FormMap}, {load: async () => {}},
-        {exec: async path => ({code: 0, stdout: path.endsWith('-last') ? '' : out})},
+        {exec: async path => ({code: 0, stdout: path.endsWith('-last') ? '' : path.endsWith('-status') ? 'released stopped' : out})},
         {add: (f, n) => { polls[n] = f; }}, E);
     document.body.append(await app.render(await app.load()));
     const select = document.querySelector('select');
     const check = (v, msg) => { if (!v) throw new Error(msg); };
     const rescan = async list => { out = list; await polls[10](); };
     check(select.value === 'init:tachyon', 'initial target');
+    check(document.body.textContent.includes('Tachyon Core · остановлено'), 'live state');
     await rescan('init:tachyon init:never-seen net:wg0');
     check(select.value === 'init:tachyon', 'choice preserved');
     check(document.querySelectorAll('option:not([hidden])').length === 2, 'application list');

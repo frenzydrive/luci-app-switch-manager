@@ -23,7 +23,7 @@ for file in /etc/init.d/*; do
 	name=${file##*/}
 	case "$name" in
 		[!A-Za-z0-9_]*|*[!A-Za-z0-9_.+-]*|*..*|*.bak*|*.old|*.orig|*.disabled|*.opkg*|*.apk*) continue ;;
-		boot|bootcount|bootdone|done|fstab|gpio_switch|kmodloader|led|mountd|ubihealthd|umount|zram|zram-swap) continue ;;
+		switch-manager|boot|bootcount|bootdone|done|fstab|gpio_switch|kmodloader|led|mountd|ubihealthd|umount|zram|zram-swap) continue ;;
 		dnsmasq|firewall|hostapd|network|netifd|odhcpd*|odhcp6c|packet_steering|relayd|unbound|wpa_supplicant|wpad) continue ;;
 		dropbear|httpd|luci|nginx|rpcd|sshd|ubus|ubusd|ucitrack|uhttpd|uhttpd-*) continue ;;
 		cron|haveged|irqbalance|log|logd|ntpd|ntpclient|procd|rngd|sysctl|sysfixtime|syslog|syslog-ng|sysntpd|system|urandom|urandom_seed|urngd|watchdog) continue ;;

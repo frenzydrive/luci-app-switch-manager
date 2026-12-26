@@ -1,0 +1,16 @@
+#!/bin/sh
+# Fixed status fields only. No configuration secrets or process arguments.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+position=$(/usr/libexec/switch-manager-position) || position=unknown
+core=na
+if [ "$(uci -q get switch_manager.main.target)" = init:tachyon ]; then
+	if ! pidof tachyon >/dev/null 2>&1; then
+		core=daemon-off
+	elif pidof tachyon-core >/dev/null 2>&1; then
+		core=running
+	else
+		core=stopped
+	fi
+fi
+printf '%s %s\n' "$position" "$core"

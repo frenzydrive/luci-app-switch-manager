@@ -6,6 +6,7 @@
       "ubus": { "file": [ "exec" ] },
       "file": {
         "/usr/libexec/switch-manager-inventory": [ "exec" ],
+        "/usr/libexec/switch-manager-status": [ "exec" ],
         "/usr/libexec/switch-manager-last": [ "exec" ]
       }
     },

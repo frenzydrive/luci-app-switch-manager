@@ -1,7 +1,7 @@
 # luci-app-switch-manager
 
 Configure the Cudy TR3000 v1 side switch in **LuCI → System → Switch Manager**.
-Version 0.1.2 is an experimental build. No hardware testing has been completed.
+Version 0.1.3 is experimental. Boot synchronization still needs hardware validation.
 The default mode only logs events. Existing third-party handlers remain active.
 
 ## Быстрый старт
@@ -75,10 +75,47 @@ Tachyon. При наличии отдельных VPN-интерфейсов и�
 5. Для остановки автоматизации сними флажок и примени настройки. Установленное
    состояние службы и LED при этом сохраняется. Восстанови их вручную при необходимости.
 
-### Что поддерживает 0.1.2
+### Положение тумблера и синхронизация при загрузке
+
+Поддерживаются `cudy,tr3000-v1` и `cudy,tr3000-v1-ubootmod` со строкой
+`mode` типа `in` и полярностью `ACTIVE LOW` в /sys/kernel/debug/gpio.
+Перед установкой на локальном подключении выполни в обоих положениях из каталога проекта
+
+```sh
+ssh root@ROUTER_IP 'sh -s' < root/usr/libexec/switch-manager-position
+```
+
+Скрипт ничего не переключает. Перемещение самого тумблера по-прежнему
+выполняет текущие действия. Для проверки без запуска и остановки служб
+отключи Run actions и примени настройки. ON должен показать `pressed`,
+OFF — `released`. Если значения расходятся или получен `unknown`, оставь
+синхронизацию выключенной. Номер GPIO не задаётся вручную.
+
+При открытой странице раз в 3 секунды обновляются физическое положение,
+последнее событие и для сохранённой цели Tachyon состояние процесса ядра.
+Запущенный процесс не гарантирует прохождение трафика через VPN.
+
+**Sync on boot** по умолчанию выключена. При включённых Run actions и
+Sync on boot после загрузки в фоне выполняется одна сверка. Если выбран
+Tachyon, он должен самостоятельно запускать демон. Менеджер ожидает его
+до минуты и не меняет его настройки автозапуска. Два одинаковых измерения
+с интервалом в секунду запускают указанное действие Start или Stop.
+Restart и пустые действия пропускаются. В журнале результат отмечен
+словом `boot`. События от аппаратного переключателя обрабатываются отдельно.
+Во время загрузки до сверки трафик может идти напрямую. Функция не блокирует
+трафик и не заменяет правила защиты от утечек.
+
+После обновления проверь по SSH `/etc/init.d/switch-manager enabled && echo enabled`.
+Если автозапуск помощника выключен, включить его можно через
+`/etc/init.d/switch-manager enable`. Для проверки без перезагрузки после
+включения обеих опций можно запустить `/usr/libexec/switch-manager boot`.
+Это **реально выполняет действие**. Проверяй через LAN. Смотри результат
+в `logread | grep switch-manager`. Для отмены сними Sync on boot и сохрани.
+
+### Что поддерживает 0.1.3
 
 - Переключатель BTN_0. Для pressed и released можно раздельно выбрать действие.
-  Reset не используется. Принудительной синхронизации при загрузке нет.
+  Reset не используется.
 - Адаптер Passwall2 использует `passwall2.@global[0].enabled` и
   `/usr/share/passwall2/app.sh`. Переключение параметра сохраняется во flash.
   При наличии незаписанных изменений Passwall2 операция пропускается (`pending-uci`).
@@ -117,5 +154,5 @@ Run the read-only probe above before installation. Check for legacy hotplug
 handlers, including backup files. Install only a verified package for your branch.
 In monitor mode verify both positions before enabling actions. The status shows
 the last event, not VPN connectivity. Init scripts must be configured separately.
-Passwall2 uses a persistent UCI setting. No boot synchronization or automatic
-migration is implemented. Use a local connection when testing network changes.
+Passwall2 uses a persistent UCI setting. Boot sync is opt-in. Test both positions first.
+No automatic migration is implemented. Use a local connection when testing network changes.

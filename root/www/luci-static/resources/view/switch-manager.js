@@ -12,6 +12,26 @@ const readError = tr('Cannot read the last event', 'Не удалось проч
 const readLast = () => fs.exec('/usr/libexec/switch-manager-last', [])
 	.then(r => r.code === 0 ? (r.stdout || '').trim() : readError)
 	.catch(() => readError);
+const readLive = () => fs.exec('/usr/libexec/switch-manager-status', [])
+	.then(r => r.code === 0 ? (r.stdout || '').trim() : '')
+	.catch(() => '');
+
+function displayLive(value, position, core) {
+	const [event, state] = value.split(/\s+/);
+	const known = event === 'pressed' || event === 'released';
+	const active = event === 'pressed';
+	position.textContent = known ? (active ? 'ON' : 'OFF') : tr('Unknown', 'Неизвестно');
+	position.style.color = known && active ? '#168653' : 'inherit';
+	position.style.background = known && active ? '#d9f9e9' : 'rgba(128,128,128,.15)';
+	const names = {
+		running: tr('running', 'работает'),
+		stopped: tr('stopped', 'остановлено'),
+		'daemon-off': tr('daemon offline', 'демон выключен')
+	};
+	core.hidden = !Object.prototype.hasOwnProperty.call(names, state);
+	core.textContent = core.hidden ? '' : 'Tachyon Core · ' + names[state];
+}
+
 const actionNames = {
 	start: tr('Start / bring up', 'Запустить / поднять'),
 	stop: tr('Stop / bring down', 'Остановить / отключить'),
@@ -105,7 +125,8 @@ return view.extend({
 		return Promise.all([
 			uci.load(cfg),
 			scanTargets(),
-			readLast()
+			readLast(),
+			readLive()
 		]);
 	},
 
@@ -173,6 +194,11 @@ return view.extend({
 				return true;
 			};
 		});
+		const boot = s.option(form.Flag, 'boot_sync', tr('Sync on boot', 'Синхронизация при загрузке'),
+			tr('TR3000 v1. Run Start or Stop once after boot. An unknown position or Restart action is skipped.',
+			   'TR3000 v1. При загрузке выполняется запуск или остановка. Перезапуск и неизвестное положение пропускаются.'));
+		boot.default = '0';
+		boot.rmempty = false;
 		const led = s.option(form.Flag, 'led', tr('TR3000 LED indication', 'Индикация TR3000'),
 			tr('Shows the switch position after a successful command. It does not check tunnel connectivity.',
 			   'Показывает положение после успешного выполнения команды. Доступность туннеля не проверяется.'));
@@ -183,12 +209,21 @@ return view.extend({
 		const status = E('div', { 'class': 'cbi-section' }, [
 			E('h3', {}, [tr('Last event', 'Последнее событие')]), last
 		]);
+		const position = E('strong', { 'style': 'border-radius:4px;padding:.2em .7em;' });
+		const core = E('span', {});
+		const live = E('div', { 'class': 'cbi-section', 'style': 'display:flex;gap:1em;align-items:center;flex-wrap:wrap;padding:.8em 1em;' }, [
+			E('span', {}, [tr('Physical switch', 'Физический переключатель')]), position, core
+		]);
+		displayLive(data[3], position, core);
 		status.appendChild(warning);
 		poll.add(() => refresh().catch(() => {}), 10);
 		poll.add(function() {
-			return readLast().then(v => { last.textContent = v || empty; });
+			return Promise.all([readLast(), readLive()]).then(([v, current]) => {
+				last.textContent = v || empty;
+				displayLive(current, position, core);
+			});
 		}, 3);
 		// LuCI may redraw the map after Save. Keep the polled status outside it.
-		return m.render().then(node => E('div', {}, [node, status]));
+		return m.render().then(node => E('div', {}, [live, node, status]));
 	}
 });

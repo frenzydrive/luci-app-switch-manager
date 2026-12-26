@@ -19,12 +19,20 @@ class Switch(unittest.TestCase):
         self.inventory = d / "usr/libexec/switch-manager-inventory"
         self.last_reader = d / "usr/libexec/switch-manager-last"
         self.hotplug = d / "etc/hotplug.d/button/05-switch-manager"
-        for path in [self.worker, self.inventory, self.hotplug, self.last_reader]:
+        self.board = d / "tmp/sysinfo/board_name"
+        self.pins = d / "sys/kernel/debug/gpio"
+        self.board.parent.mkdir(parents=True)
+        self.pins.parent.mkdir(parents=True)
+        self.position = d / "usr/libexec/switch-manager-position"
+        self.status = d / "usr/libexec/switch-manager-status"
+        for path in [self.worker, self.inventory, self.hotplug, self.last_reader, self.position,
+                     self.status, d / 'etc/init.d/switch-manager']:
             data = path.read_text().replace("PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"PATH={d}/bin:/usr/bin:/bin")
             data = data.replace("/usr/bin/tachyon", str(d) + "/bin/tachyon")
             for prefix in ["/var/run/", "/etc/", "/usr/libexec/", "/usr/share/", "/sys/"]:
                 data = data.replace(prefix, str(d) + prefix)
             data = data.replace(r"\/etc\/rc[.]common", str(d).replace("/", r"\/") + r"\/etc\/rc[.]common")
+            data = data.replace('/tmp/sysinfo/board_name', str(self.board))
             path.write_text(data)
         self.log = d / "calls"
         self.log.touch()
@@ -33,6 +41,7 @@ class Switch(unittest.TestCase):
         self.script("bin/uci", """
 [ "$1" = -q ] && shift
 case "$1 $2" in
+'get switch_manager.main.boot_sync') echo "$SYNC" ;;
 'get switch_manager.main.enabled') echo "$ENABLED" ;;
 'get switch_manager.main.target') echo "$TARGET" ;;
 'get switch_manager.main.pressed') echo "$ON" ;;
@@ -46,7 +55,7 @@ case "$1 $2" in
 esac
 """)
         self.service("tachyon")
-        self.script("bin/pidof", '[ "$1" = tachyon ] && [ "$DAEMON_OFF" != 1 ]')
+        self.script("bin/pidof", 'case "$1" in tachyon) [ "$DAEMON_OFF" != 1 ] ;; tachyon-core) [ "$CORE_ON" = 1 ] ;; esac')
         self.script("bin/tachyon", 'echo "core $*" >> "$CALLS"; exit "$FAIL"')
         self.script("etc/rc.common", 'name=${1##*/}; shift; echo "$name $*" >> "$CALLS"; exit "$FAIL"')
         self.script("bin/logger", "exit 0")
@@ -71,6 +80,90 @@ esac
         self.assertEqual(run.stdout, b"alive\n")
         last = self.d / "var/run/switch-manager/last"
         return last.read_text() if last.exists() else ""
+
+    def gpio(self, level='hi', board='cudy,tr3000-v1-ubootmod', extra=''):
+        self.board.write_text(board + '\n')
+        self.pins.write_text('gpio-512 (                    |mode                ) in  '
+                             + level + ' IRQ ACTIVE LOW\n'
+                             + 'gpio-513 (                    |reset               ) in  lo IRQ ACTIVE LOW\n'
+                             + extra)
+
+    def boot(self, **args):
+        env = dict(self.env, SYNC="1")
+        env.update(args)
+        subprocess.run([self.worker, 'boot'], check=True, env=env, timeout=5)
+        last = self.d / 'var/run/switch-manager/last'
+        return last.read_text() if last.exists() else ''
+
+    def test_position(self):
+        for level, expected in [('lo', 'pressed'), ('hi', 'released'), ('?', 'unknown')]:
+            self.gpio(level)
+            self.assertEqual(subprocess.check_output([self.position], text=True).strip(), expected)
+        self.gpio('lo', board='another,router')
+        self.assertEqual(subprocess.check_output([self.position], text=True).strip(), 'unknown')
+        self.gpio('lo', extra=' gpio-99 (  |mode  ) in hi IRQ ACTIVE LOW\n')
+        self.assertEqual(subprocess.check_output([self.position], text=True).strip(), 'unknown')
+        self.gpio()
+        self.pins.write_text(self.pins.read_text().replace('ACTIVE LOW', '').replace('512', '734'))
+        self.assertEqual(subprocess.check_output([self.position], text=True).strip(), 'unknown')
+        self.gpio('lo', board='cudy,tr3000-v1')
+        self.pins.write_text(self.pins.read_text().replace('512', '734'))
+        self.assertEqual(subprocess.check_output([self.position], text=True).strip(), 'pressed')
+
+    def test_live(self):
+        self.gpio('lo')
+        for flags, result in [({}, 'stopped'), ({'CORE_ON': '1'}, 'running'),
+                              ({'DAEMON_OFF': '1'}, 'daemon-off'), ({'TARGET': 'pw2'}, 'na')]:
+            line = subprocess.check_output([self.status], env=dict(self.env, **flags), text=True)
+            self.assertEqual(line.strip(), 'pressed ' + result)
+        self.assertEqual(self.log.read_text(), '')
+
+    def test_boot_positions(self):
+        self.gpio('lo')
+        self.assertIn('boot pressed ok init:tachyon start', self.boot())
+        self.gpio('hi')
+        self.assertIn('boot released ok init:tachyon stop', self.boot())
+        self.assertEqual(self.log.read_text(), 'core start\ncore stop\n')
+
+    def test_boot_opt_in(self):
+        self.gpio()
+        self.boot(SYNC='')
+        self.boot(SYNC='0')
+        self.boot(ENABLED='0')
+        self.assertIn('skipped', self.boot(OFF='restart'))
+        self.assertIn('skipped', self.boot(OFF='none'))
+        self.assertIn('tachyon-daemon-off', self.boot(DAEMON_OFF='1'))
+        self.assertEqual(self.log.read_text(), '')
+
+    def test_boot_unknown_and_conflict(self):
+        self.assertIn('position-unknown', self.boot())
+        self.gpio()
+        self.hotplug.with_name('10-vpn-switch').touch()
+        self.assertIn('conflict', self.boot())
+        self.assertEqual(self.log.read_text(), '')
+
+    def test_boot_bounce(self):
+        self.gpio('lo')
+        self.script('bin/sleep', f'if [ "$1" = 1 ]; then sed -i "s/in  lo/in  hi/" "{self.pins}"; fi')
+        self.assertIn('position-unknown', self.boot())
+        self.assertEqual(self.log.read_text(), '')
+
+    def test_switch_during_boot_sample(self):
+        self.gpio('lo')
+        self.script('bin/sleep', f'if [ "$1" = 1 ]; then "{self.worker}" released; fi')
+        self.assertIn('released ok', self.boot())
+        self.assertEqual(self.log.read_text(), 'core stop\n')
+
+    def test_init_boot(self):
+        script = self.d / 'etc/init.d/switch-manager'
+        self.gpio()
+        for flag in ['0', '1']:
+            subprocess.run(['sh', '-c', '. "$1"; boot; wait', 'test', str(script)], check=True,
+                           env=dict(self.env, SYNC=flag, PATH=str(self.d / 'bin') + ':/usr/bin:/bin'), timeout=5)
+            if flag == '0':
+                self.assertEqual(self.log.read_text(), '')
+            else:
+                self.assertEqual(self.log.read_text(), 'core stop\n')
 
     def test_inventory(self):
         result = subprocess.check_output([self.inventory], env=self.env, text=True)

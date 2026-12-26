@@ -6,7 +6,7 @@ async function render(lang, list, selected = 'none') {
     let map;
     function el(tag, attrs, children = []) {
         const node = {
-            tag, children, ...attrs,
+            tag, children, ...attrs, style: {},
             matches(t) { return tag === t; },
             appendChild(child) { this.children.push(child); },
             replaceChildren(...items) { this.children = items; },
@@ -35,7 +35,9 @@ async function render(lang, list, selected = 'none') {
         async render() { return el('div', {}, [await fields.target.renderWidget('main', 1, selected)]); }
     }
     let last = {code: 0, stdout: ''};
-    const fs = { exec: async path => path.endsWith('-last') ? last : {code: 0, stdout: list} };
+    let live = 'released stopped';
+    const fs = { exec: async path => path.endsWith('-last') ? last :
+        {code: 0, stdout: path.endsWith('-status') ? live : list} };
     const uci = {load: async () => ({})};
     const view = new Function('document','form','fs','uci','view','poll','E',source)(
         {documentElement: {lang}}, {Map}, fs, uci, {extend: v => v}, {add: (f, n) => { polls[n] = f; }}, el
@@ -45,11 +47,16 @@ async function render(lang, list, selected = 'none') {
     fields.enabled.current = '1';
     const select = fields.target.select;
     return {
-        fields, map, select, tabs: tree.children[0].children[0].children[0],
+        fields, map, select, tabs: tree.children[1].children[0].children[0],
+        live: async state => {
+            live = state;
+            await polls[3]();
+            return tree.children[0].children.slice(1).map(node => node.textContent);
+        },
         event: async state => {
             last = state;
             await polls[3]();
-            return tree.children[1].children[1].textContent;
+            return tree.children[2].children[1].textContent;
         },
         set: next => { list = next; },
         refresh: polls[10],
@@ -58,6 +65,10 @@ async function render(lang, list, selected = 'none') {
 }
 (async () => {
     const page = await render('ru', 'init:tachyon\nnet:wg0\n', 'init:gone');
+    assert.equal(page.fields.boot_sync.default, '0');
+    assert.deepEqual(await page.live('pressed running'), ['ON', 'Tachyon Core · работает']);
+    assert.deepEqual(await page.live('released stopped'), ['OFF', 'Tachyon Core · остановлено']);
+    assert.deepEqual(await page.live('unknown na'), ['Неизвестно', '']);
     assert.deepEqual(page.labels(), ['Tachyon']);
     assert.equal(await page.event({code: 0, stdout: ''}), 'Событий пока нет');
     assert.equal(await page.event({code: 1}), 'Не удалось прочитать последнее событие');

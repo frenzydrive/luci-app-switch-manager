@@ -1,0 +1,25 @@
+#!/bin/sh
+# Read-only: never export, request or toggle GPIO lines. Exact board allowlist.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+board=$(cat /tmp/sysinfo/board_name 2>/dev/null)
+case "$board" in
+	cudy,tr3000-v1|cudy,tr3000-v1-ubootmod) ;;
+	*) echo unknown; exit 0 ;;
+esac
+# Resolve the consumer name; GPIO base numbers vary across kernels.
+result=$(awk '
+	/^[[:space:]]*gpio-[0-9]+[[:space:]]+\([^)]*[|][[:space:]]*mode[[:space:]]*\)/ {
+		count++
+		if ($0 !~ /[[:space:]]ACTIVE LOW([[:space:]]|$)/) next
+		sub(/^.*\)[[:space:]]+/, "")
+		if ($1 != "in") next
+		if ($2 == "lo") position = "pressed"
+		if ($2 == "hi") position = "released"
+	}
+	END { if (count == 1 && position != "") print position }
+' /sys/kernel/debug/gpio 2>/dev/null) || result=
+case "$result" in
+	pressed|released) echo "$result" ;;
+	*) echo unknown ;;
+esac

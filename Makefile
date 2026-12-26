@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-switch-manager
-PKG_VERSION:=0.1.2
+PKG_VERSION:=0.1.3
 PKG_RELEASE:=1
 PKGARCH:=all
 
@@ -29,7 +29,7 @@ endef
 define Package/luci-app-switch-manager/install
 	$(INSTALL_DIR) $(1)
 	$(CP) ./root/* $(1)/
-	chmod 0755 $(1)/usr/libexec/switch-manager* $(1)/etc/hotplug.d/button/05-switch-manager
+	chmod 0755 $(1)/etc/init.d/switch-manager $(1)/usr/libexec/switch-manager* $(1)/etc/hotplug.d/button/05-switch-manager
 endef
 
 $(eval $(call BuildPackage,luci-app-switch-manager))
