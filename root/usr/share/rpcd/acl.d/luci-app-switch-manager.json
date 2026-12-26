@@ -7,6 +7,8 @@
       "file": {
         "/usr/libexec/switch-manager-inventory": [ "exec" ],
         "/usr/libexec/switch-manager-status": [ "exec" ],
+        "/usr/libexec/switch-manager-status dashboard *": [ "exec" ],
+        "/usr/libexec/switch-manager-last history": [ "exec" ],
         "/usr/libexec/switch-manager-last": [ "exec" ]
       }
     },

@@ -7,7 +7,7 @@ for file in /etc/hotplug.d/button/10-vpn-switch* /etc/rc.button/BTN_0; do
 done
 if uci -q show system | grep -qE "\.button='BTN_0'$"; then echo conflict; fi
 
-# The special Passwall2 adapter requires both the script and its UCI flag.
+# Keep the existing pw2 ID. PassWall v1 keeps its normal init:passwall ID.
 pw=/usr/share/passwall2/app.sh
 if [ -f "$pw" ] && [ -x "$pw" ]; then
 	case "$(uci -q get 'passwall2.@global[0].enabled')" in
@@ -27,6 +27,9 @@ for file in /etc/init.d/*; do
 		dnsmasq|firewall|hostapd|network|netifd|odhcpd*|odhcp6c|packet_steering|relayd|unbound|wpa_supplicant|wpad) continue ;;
 		dropbear|httpd|luci|nginx|rpcd|sshd|ubus|ubusd|ucitrack|uhttpd|uhttpd-*) continue ;;
 		cron|haveged|irqbalance|log|logd|ntpd|ntpclient|procd|rngd|sysctl|sysfixtime|syslog|syslog-ng|sysntpd|system|urandom|urandom_seed|urngd|watchdog) continue ;;
+		passwall)
+			[ -f /usr/share/passwall/app.sh ] && [ -x /usr/share/passwall/app.sh ] || continue
+			case "$(uci -q get 'passwall.@global[0].enabled')" in 0|1) ;; *) continue ;; esac ;;
 		passwall2) continue ;; # Dedicated UCI adapter above, never offer twice.
 		*-core|*-helper|*-watchdog|*-worker)
 			[ ! -x "/etc/init.d/${name%-*}" ] || continue ;;

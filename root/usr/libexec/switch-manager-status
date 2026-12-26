@@ -1,16 +1,31 @@
 #!/bin/sh
-# Fixed status fields only. No configuration secrets or process arguments.
+# Read-only. A preview never changes UCI or executes the selected init script.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
+. /usr/lib/switch-manager/targets.sh
 position=$(/usr/libexec/switch-manager-position) || position=unknown
-core=na
-if [ "$(uci -q get switch_manager.main.target)" = init:tachyon ]; then
-	if ! pidof tachyon >/dev/null 2>&1; then
-		core=daemon-off
-	elif pidof tachyon-core >/dev/null 2>&1; then
-		core=running
-	else
-		core=stopped
-	fi
+saved=$(uci -q get switch_manager.main.target)
+case "$saved" in
+	''|*[!A-Za-z0-9_.+:-]*|*..*) saved=none ;;
+esac
+target=$saved
+if [ "$1" = dashboard ] && [ -n "$2" ] && [ "$2" != "$saved" ]; then
+	target=$2
+	case "$target" in
+		none) ;;
+		init:*|net:*|pw2)
+			case "$target" in *[!A-Za-z0-9_.+:-]*|*..*) exit 1 ;; esac
+			/usr/libexec/switch-manager-inventory | grep -Fxq -e "$target" || exit 1 ;;
+		*) exit 1 ;;
+	esac
 fi
-printf '%s %s\n' "$position" "$core"
+state=$(target_state "$target")
+if [ "$1" = dashboard ]; then
+	flag() { [ "$(uci -q get "switch_manager.main.$1")" = 1 ] && echo 1 || echo 0; }
+	registered=0
+	/etc/init.d/switch-manager enabled >/dev/null 2>&1 && registered=1
+	printf '%s %s %s %s %s %s %s %s\n' "$position" "$state" "$registered" \
+		"$(flag enabled)" "$(flag boot_sync)" "$(flag invert)" "$target" "$saved"
+	exit 0
+fi
+printf '%s %s\n' "$position" "$state"

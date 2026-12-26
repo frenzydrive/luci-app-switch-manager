@@ -1,51 +1,53 @@
 #!/bin/sh
-# This helper is called locally by hotplug. LuCI can only run the separate inventory helper.
+# This helper is called locally by hotplug. LuCI may only invoke read-only helpers.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 umask 022
 state=/var/run/switch-manager
-pw=/usr/share/passwall2/app.sh
+. /usr/lib/switch-manager/targets.sh
 leds=/sys/class/leds
 inventory=/usr/libexec/switch-manager-inventory
 position=/usr/libexec/switch-manager-position
 source_tag=
 
 report() {
-	printf '%s %s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$source_tag$event" "$1" > "$state/last.$$" &&
-		mv -f "$state/last.$$" "$state/last"
+	# All writers hold the event lock. Keep the 0.1.x last-event format.
+	line="$(date '+%Y-%m-%d %H:%M:%S') $source_tag$event $1"
+	{
+		if [ -f "$state/history" ]; then
+			tail -n 9 "$state/history"
+		elif [ -f "$state/last" ]; then
+			cat "$state/last"
+		fi
+		printf '%s\n' "$line"
+	} > "$state/history.$$" && mv -f "$state/history.$$" "$state/history"
+	printf '%s\n' "$line" > "$state/last.$$" && mv -f "$state/last.$$" "$state/last"
 	logger -t switch-manager "$source_tag$event $1"
 }
 
-passwall2() {
-	# Avoid committing pending changes made by another client.
-	changes=$(uci -q changes passwall2) || return 1
-	[ -z "$changes" ] || return 2
-	key='passwall2.@global[0].enabled'
-	old=$(uci -q get "$key") || return 1
-	case "$old" in 0|1) ;; *) return 1 ;; esac
-	case "$1" in stop) value=0 ;; start|restart) value=1 ;; *) return 1 ;; esac
-	if [ "$old" != "$value" ]; then
-		uci -q set "$key=$value" || return 1
-		uci -q commit passwall2 || { uci -q revert "$key"; return 1; }
-	fi
-	"$pw" stop || return 1
-	[ "$value" = 1 ] || return 0
-	sleep 1
-	"$pw" start || return 1
+steady() {
+	echo none > "$1/trigger" && echo "$2" > "$1/brightness"
 }
 
 show_led() {
 	red="$leds/red:power"
 	white="$leds/white:status"
 	[ -w "$red/trigger" ] && [ -w "$white/trigger" ] || return 1
-	if [ "$event" = pressed ]; then
-		grep -q heartbeat "$red/trigger" && grep -q heartbeat "$white/trigger" || return 1
-		echo heartbeat > "$red/trigger" && echo heartbeat > "$white/trigger" || return 1
-		[ -w "$white/invert" ] && echo 1 > "$white/invert"
-	else
-		echo none > "$red/trigger" && echo 0 > "$red/brightness" &&
-		echo none > "$white/trigger" && echo 1 > "$white/brightness"
-	fi
+	mode=$(get_option "led_$logical")
+	case "$mode:$logical" in
+		:pressed) mode=alternate ;;
+		:released) mode=white ;;
+	esac
+	case "$mode" in
+		alternate)
+			grep -q heartbeat "$red/trigger" && grep -q heartbeat "$white/trigger" || return 1
+			echo heartbeat > "$red/trigger" && echo heartbeat > "$white/trigger" &&
+				[ -w "$white/invert" ] && echo 1 > "$white/invert" ;;
+		red) steady "$white" 0 && steady "$red" 1 ;;
+		white) steady "$red" 0 && steady "$white" 1 ;;
+		dark) steady "$red" 0 && steady "$white" 0 ;;
+		*) return 1 ;;
+	esac
 }
 
 get_option() { uci -q get "switch_manager.main.$1"; }
@@ -59,12 +61,11 @@ boot_wait() {
 	sync_enabled || return 1
 	sleep 8
 	n=0
-	while [ "$(get_option target)" = init:tachyon ] && ! pidof tachyon >/dev/null 2>&1; do
+	while ! target_ready "$(get_option target)"; do
 		sync_enabled || return 1
 		if [ "$n" -ge 25 ]; then
-			event=boot
-			report tachyon-daemon-off
-			return 1
+			# Report timeouts under the same lock as physical events.
+			break
 		fi
 		n=$((n + 1))
 		sleep 2
@@ -79,7 +80,11 @@ apply_event() {
 	if printf '%s\n' "$choices" | grep -qx conflict; then report conflict; return 0; fi
 	if [ "$(get_option enabled)" != 1 ]; then report monitor; return 0; fi
 	target=$(get_option target)
-	action=$(get_option "$event")
+	logical=$event
+	if [ "$(get_option invert)" = 1 ]; then
+		if [ "$event" = pressed ]; then logical=released; else logical=pressed; fi
+	fi
+	action=$(get_option "$logical")
 	if [ -n "$source_tag" ]; then
 		# Never replay one-shot restart commands on startup.
 		case "$action" in start|stop) ;; *) report skipped; return 0 ;; esac
@@ -94,29 +99,12 @@ apply_event() {
 		''|*[!a-zA-Z0-9_.+:-]*) report invalid-target; return 1 ;;
 	esac
 	printf '%s\n' "$choices" | grep -Fxq -e "$target" || { report unavailable; return 1; }
-	rc=0
-	case "$target" in
-		pw2) passwall2 "$action" || rc=$? ;;
-		init:tachyon)
-			# Tachyon 2.x hosts its management UI in the daemon.
-			# Use the core lifecycle CLI exclusively, including on failure.
-			[ -x /usr/bin/tachyon ] || { report tachyon-cli-missing; return 1; }
-			pidof tachyon >/dev/null 2>&1 || { report tachyon-daemon-off; return 1; }
-			/usr/bin/tachyon "$action" || rc=$?
-			;;
-		init:*) "/etc/init.d/${target#init:}" "$action" || rc=$? ;;
-		net:*)
-			case "$action" in
-				start) ifup "${target#net:}" || rc=$? ;;
-				stop) ifdown "${target#net:}" || rc=$? ;;
-				*) report invalid-action; return 1 ;;
-			esac ;;
-		*) report invalid-target; return 1 ;;
-	esac
-	if [ "$rc" != 0 ]; then
-		if [ "$target:$rc" = pw2:2 ]; then report pending-uci; else report "error $target $action $rc"; fi
+	reason=
+	run_target "$target" "$action" || {
+		rc=$?
+		report "${reason:-error $target $action $rc}"
 		return 1
-	fi
+	}
 	if [ "$(get_option led)" = 1 ] && ! show_led; then
 		report "led-error $target $action"
 	else

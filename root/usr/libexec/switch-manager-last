@@ -1,5 +1,8 @@
 #!/bin/sh
 # A missing file before the first event is normal. Fail on other read errors.
 file=/var/run/switch-manager/last
+if [ "$1" = history ] && [ -f /var/run/switch-manager/history ]; then
+	exec tail -n 10 /var/run/switch-manager/history
+fi
 [ -e "$file" ] || exit 0
 exec cat "$file"

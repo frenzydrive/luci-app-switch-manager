@@ -19,7 +19,7 @@ async function run(source) {
         section() {
             return { option(type, key) {
                 const f = {
-                    value() {},
+                    value() {}, depends() {},
                     renderWidget() { return E('div', {}, [E('select', {})]); },
                     formvalue() { return key === 'enabled' ? '1' : document.querySelector('select').value; }
                 };
@@ -33,18 +33,25 @@ async function run(source) {
     let out = 'init:tachyon';
     const app = new Function('view','form','uci','fs','poll','E',source)(
         {extend: v => v}, {Map: FormMap}, {load: async () => {}},
-        {exec: async path => ({code: 0, stdout: path.endsWith('-last') ? '' : path.endsWith('-status') ? 'released stopped' : out})},
+        {exec: async (path, args) => ({code: 0, stdout: path.endsWith('-last') ? '' : path.endsWith('-status') ?
+            'released ' + (args[1] === 'init:tachyon' ? 'stopped' : 'procd-running') + ' 1 1 1 0 ' + args[1] + ' init:tachyon' : out})},
         {add: (f, n) => { polls[n] = f; }}, E);
     document.body.append(await app.render(await app.load()));
     const select = document.querySelector('select');
     const check = (v, msg) => { if (!v) throw new Error(msg); };
     const rescan = async list => { out = list; await polls[10](); };
     check(select.value === 'init:tachyon', 'initial target');
-    check(document.body.textContent.includes('Tachyon Core · остановлено'), 'live state');
+    await polls[3]();
+    check(document.getElementById('sm-selected').textContent === 'Остановлено', 'live state');
     await rescan('init:tachyon init:never-seen net:wg0');
     check(select.value === 'init:tachyon', 'choice preserved');
     check(document.querySelectorAll('option:not([hidden])').length === 2, 'application list');
     select.value = 'init:never-seen';
+    select.dispatchEvent(new Event('change', {bubbles: true}));
+    await polls[3]();
+    check(document.getElementById('sm-selected-title').textContent === 'Never-seen', 'preview title');
+    check(document.getElementById('sm-selected').textContent === 'Процесс запущен', 'preview value');
+    check(document.getElementById('sm-mode-detail').textContent === 'Tachyon', 'saved binding preserved');
     check(await map.parse(), 'save');
     await rescan('init:tachyon net:wg0');
     check(select.value === 'none', 'target cleared');

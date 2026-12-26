@@ -1,20 +1,48 @@
 # luci-app-switch-manager
 
 Configure the Cudy TR3000 v1 side switch in **LuCI → System → Switch Manager**.
-Version 0.1.3 is experimental. Boot synchronization still needs hardware validation.
+Version 0.2.0 is experimental. The 0.1.3 boot logic was tested in both positions on a TR3000 v1 with U-Boot mod.
 The default mode only logs events. Existing third-party handlers remain active.
 
 ## Быстрый старт
 
-Сначала проверь роутер с компьютера из корня проекта. Подставь его LAN-адрес.
+1. Выбери пакет для своей версии OpenWrt в [Releases](https://github.com/frenzydrive/luci-app-switch-manager/releases), если он уже опубликован. Для 25.12.7 нужен APK, для 24.10.5 — IPK.
+2. Установи проверенный пакет через менеджер пакетов LuCI. Обнови страницу браузера.
+3. Открой **Система → Switch Manager**. Проверь журнал в режиме наблюдения, затем выбери приложение, действия и нажми «Сохранить и применить».
+
+При обновлении сохраняются существующие привязки и настройки UCI. Установка и
+обновление включают автозапуск помощника switch-manager, даже если его отключали
+вручную. Чтобы отключить синхронизацию, сними флажок **Sync on boot** в LuCI.
+Установка сама по себе не переключает выбранный клиент.
+
+### Статус выбранной цели
+
+При выборе другой цели карточка сразу показывает её статус с пометкой «Просмотр».
+В карточке «Действия» остаётся действующая привязка. Пока изменения не применены,
+переключатель по-прежнему управляет прежней целью. Опрос не вызывает команды
+служб. Если статус недоступен, приложение показывает «Нет данных».
+
+| Цель | Что показывает карточка |
+| --- | --- |
+| Обычная служба, например Podkop | Состояние процесса в procd, если он его сообщает |
+| PassWall и PassWall2 | Значение главного флажка enabled в UCI |
+| Tachyon | Наличие процесса ядра и доступность процесса демона |
+| WireGuard, AmneziaWG | Состояние интерфейса в netifd |
+
+У одноразового init-скрипта процесс может завершиться после настройки сети.
+Ни один индикатор не проверяет доступность туннеля. Для проверки маршрута
+используй трафик устройства из нужной группы клиентов.
+
+### Дополнительная диагностика
+
+Из корня проекта на компьютере можно проверить модель и список обработчиков.
 
 ```sh
 ssh root@ROUTER_IP 'sh -s' < tools/probe.sh
 ```
 
 Команда читает модель, версию, имена обработчиков, состояние GPIO, LED, имена
-клиентов и VPN-интерфейсов. Она не устанавливает пакеты и не переключает VPN.
-Перед публикацией вывода проверь, нет ли личных данных в названиях интерфейсов.
+клиентов и VPN-интерфейсов. Перед публикацией вывода проверь, нет ли личных данных.
 
 ### Совместимость со старым скриптом
 
@@ -63,9 +91,9 @@ Tachyon. При наличии отдельных VPN-интерфейсов и�
 ### Проверка на роутере после установки
 
 1. Открой **Система → Switch Manager** и оставь «Выполнять действия» выключенным.
-2. Убедись, что на BTN_0 нет других активных обработчиков. Запусти по SSH
-   `logread -f | grep switch-manager`. Переведи тумблер в оба положения.
-   Ожидаются `pressed monitor` и `released monitor`. При отсутствии событий
+2. Убедись, что на BTN_0 нет других активных обработчиков. Открой журнал на странице
+   Switch Manager и переведи тумблер в оба положения.
+   Ожидаются `pressed` и `released` с отметкой «Наблюдение». При отсутствии событий
    проверь поддержку кнопки в своей сборке. Не включай действия до проверки.
 3. Подключись к LAN напрямую. Не тестируй отключение туннеля, через который
    управляешь устройством. Выбери цель, настрой действия, включи управление и
@@ -91,9 +119,10 @@ ssh root@ROUTER_IP 'sh -s' < root/usr/libexec/switch-manager-position
 OFF — `released`. Если значения расходятся или получен `unknown`, оставь
 синхронизацию выключенной. Номер GPIO не задаётся вручную.
 
-При открытой странице раз в 3 секунды обновляются физическое положение,
-последнее событие и для сохранённой цели Tachyon состояние процесса ядра.
-Запущенный процесс не гарантирует прохождение трафика через VPN.
+Раз в 3 секунды обновляются положение, состояние выбранной цели, режим действий,
+синхронизация и последние 10 событий. Журнал хранится в RAM до перезагрузки.
+Инверсия меняет местами ON и OFF для действий, синхронизации и LED. В журнале
+остаются исходные названия аппаратных событий pressed и released.
 
 **Sync on boot** по умолчанию выключена. При включённых Run actions и
 Sync on boot после загрузки в фоне выполняется одна сверка. Если выбран
@@ -105,21 +134,20 @@ Restart и пустые действия пропускаются. В журна
 Во время загрузки до сверки трафик может идти напрямую. Функция не блокирует
 трафик и не заменяет правила защиты от утечек.
 
-После обновления проверь по SSH `/etc/init.d/switch-manager enabled && echo enabled`.
-Если автозапуск помощника выключен, включить его можно через
-`/etc/init.d/switch-manager enable`. Для проверки без перезагрузки после
-включения обеих опций можно запустить `/usr/libexec/switch-manager boot`.
-Это **реально выполняет действие**. Проверяй через LAN. Смотри результат
-в `logread | grep switch-manager`. Для отмены сними Sync on boot и сохрани.
+После перезагрузки проверь событие «Загрузка» в журнале. Если помощник
+выключен вручную, его можно включить через **Система → Автозагрузка**.
+Для диагностики доступны команды `/usr/libexec/switch-manager-status` и
+`/usr/libexec/switch-manager-last history`.
 
-### Что поддерживает 0.1.3
+### Что поддерживает 0.2.0
 
-- Переключатель BTN_0. Для pressed и released можно раздельно выбрать действие.
+- Переключатель BTN_0. Для ON и OFF можно раздельно выбрать действие.
   Reset не используется.
-- Адаптер Passwall2 использует `passwall2.@global[0].enabled` и
-  `/usr/share/passwall2/app.sh`. Переключение параметра сохраняется во flash.
-  При наличии незаписанных изменений Passwall2 операция пропускается (`pending-uci`).
-  При ошибке запуска новое значение может остаться в UCI. Проверь его вручную.
+- PassWall и PassWall2 используют параметр `@global[0].enabled` соответствующего
+  пакета и его собственный `app.sh`. Для PassWall 1 это изменение поведения
+  относительно общего init-скрипта в 0.1.3. Переключение параметра сохраняется
+  во flash. При наличии незаписанных изменений операция пропускается
+  (`pending-uci`). При ошибке запуска новое значение может остаться в UCI.
 - Для Tachyon 2.x цель `init:tachyon` управляет ядром через
   `/usr/bin/tachyon start|stop|restart`. Служба с веб-интерфейсом должна
   оставаться запущенной. Если версия 0.1.1 остановила её, запусти
@@ -137,10 +165,10 @@ Restart и пустые действия пропускаются. В журна
   администраторам. В форме нет поля для произвольных команд.
 - Интерфейсы с UCI-протоколом wireguard или amneziawg используют ifup и ifdown.
   Настройки автозапуска этих интерфейсов и сервисов не меняются.
-- Дополнительная LED-индикация повторяет схему старого скрипта. ON включает
-  heartbeat с инверсией белого, OFF включает постоянный белый. Нужны
-  red:power, white:status и доступный heartbeat. LED отражают положение
-  после команды, в том числе при обратном назначении действий.
+- Для каждого положения можно выбрать пульсацию красного и белого, постоянный
+  красный или белый свет либо выключение обоих LED. Без изменений в настройках
+  сохраняется прежняя схема с пульсацией для ON и белым для OFF. Требуются
+  red:power и white:status. Для пульсации также нужны heartbeat и invert.
 - Состояние в /var/run/switch-manager хранится до перезагрузки. При аварийном
   завершении обработчика возможна зависшая блокировка. Перед её сбросом проверь,
   что процесс завершён. Во время обычной работы учитывается последнее событие в очереди.
@@ -150,9 +178,13 @@ Restart и пустые действия пропускаются. В журна
 The picker discovers installed rc.common services, including stopped applications.
 It refreshes every 10 seconds, on save and on switch events. Core system services
 are filtered out. Unconventional init scripts may require a wrapper.
-Run the read-only probe above before installation. Check for legacy hotplug
-handlers, including backup files. Install only a verified package for your branch.
-In monitor mode verify both positions before enabling actions. The status shows
-the last event, not VPN connectivity. Init scripts must be configured separately.
-Passwall2 uses a persistent UCI setting. Boot sync is opt-in. Test both positions first.
-No automatic migration is implemented. Use a local connection when testing network changes.
+Select a target to preview its state. Save & Apply changes the binding.
+Every three seconds the view refreshes the selected status and ten most recent
+events in RAM. procd reports processes, netifd reports interface state, and
+PassWall / PassWall2 display the UCI enable flag. Tachyon uses core-only controls.
+None of these checks verify connectivity. Both PassWall variants persist changes
+to flash. Check for legacy handlers and test locally in monitor mode first.
+
+Install or upgrade enables the boot helper. To prevent synchronization, keep
+Sync on boot off (the default). Inversion swaps actions and LED presets, including
+at boot. History always records the original physical event.
