@@ -22,6 +22,7 @@ class Switch(unittest.TestCase):
             data = path.read_text().replace("PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"PATH={d}/bin:/usr/bin:/bin")
             for prefix in ["/var/run/", "/etc/", "/usr/libexec/", "/usr/share/", "/sys/"]:
                 data = data.replace(prefix, str(d) + prefix)
+            data = data.replace(r"\/etc\/rc[.]common", str(d).replace("/", r"\/") + r"\/etc\/rc[.]common")
             path.write_text(data)
         self.log = d / "calls"
         self.log.touch()
@@ -37,15 +38,22 @@ case "$1 $2" in
 'get switch_manager.main.led') echo "$LED" ;;
 'get passwall2.@global[0].enabled') echo "$OLD" ;;
 'changes passwall2') echo "$PENDING" ;;
-'show network') echo "network.vpn.proto='wireguard'"; echo "network.lan.proto='static'" ;;
+'show network') [ "$NO_NET" = 1 ] && exit 0; echo "network.vpn.proto='wireguard'"; echo "network.lan.proto='static'" ;;
 'show system') : ;;
 *) echo "$*" >> "$CALLS" ;;
 esac
 """)
+        self.service("tachyon")
+        self.script("etc/rc.common", 'name=${1##*/}; shift; echo "$name $*" >> "$CALLS"; exit "$FAIL"')
         self.script("bin/logger", "exit 0")
         self.script("bin/sleep", "exit 0")
-        for file in ["etc/init.d/tachyon", "usr/share/passwall2/app.sh", "bin/ifup", "bin/ifdown", "etc/init.d/network"]:
+        for file in ["usr/share/passwall2/app.sh", "bin/ifup", "bin/ifdown", "etc/init.d/network"]:
             self.script(file, 'echo "${0##*/} $*" >> "$CALLS"; exit "$FAIL"')
+
+    def service(self, name, body="USE_PROCD=1\nstart_service() { :; }"):
+        f = self.d / "etc/init.d" / name
+        f.write_text(f"#!/bin/sh {self.d}/etc/rc.common\n{body}\n")
+        f.chmod(0o755)
 
     def script(self, file, text):
         p = self.d / file
@@ -63,6 +71,56 @@ esac
     def test_inventory(self):
         result = subprocess.check_output([self.inventory], env=self.env, text=True)
         self.assertEqual(set(result.split()), {"pw2", "init:tachyon", "net:vpn"})
+
+    def choices(self, **params):
+        return subprocess.check_output([self.inventory], env=dict(self.env, **params), text=True).split()
+
+    def test_tr3000(self):
+        (self.d / 'usr/share/passwall2/app.sh').unlink()
+        for name in ['tachyon-core', 'tachyon-worker', 'ubihealthd', 'dnsmasq', 'firewall', 'dropbear']:
+            self.service(name)
+        self.assertEqual(self.choices(NO_NET='1'), ['init:tachyon'])
+        self.assertIn('unavailable', self.send(TARGET='init:tachyon-core'))
+        self.assertEqual(self.log.read_text(), '')
+
+    def test_uninstall(self):
+        (self.d / 'etc/init.d/tachyon').unlink()
+        self.assertNotIn('init:tachyon', self.choices())
+        self.assertIn('unavailable', self.send())
+        self.assertNotIn('pw2', self.choices(OLD='missing'))
+        (self.d / 'usr/share/passwall2/app.sh').chmod(0o644)
+        self.assertNotIn('pw2', self.choices())
+        self.assertEqual(self.log.read_text(), '')
+
+    def test_only_executable_entries(self):
+        self.service('openclash')
+        self.script('etc/init.d/switch-user', 'exit 0')
+        self.assertIn('init:openclash', self.choices())
+        self.assertIn('init:switch-user', self.choices())
+        (self.d / 'etc/init.d/openclash').chmod(0o644)
+        self.assertNotIn('init:openclash', self.choices())
+
+    def test_dynamic_discovery(self):
+        for name in ['newclient', 'client-35.alpha', 'suite+1']:
+            self.service(name)
+            self.assertIn('init:' + name, self.choices())
+        self.assertEqual(self.log.read_text(), '')
+        self.assertIn('ok', self.send(TARGET='init:client-35.alpha'))
+        self.assertEqual(self.log.read_text(), 'client-35.alpha start\n')
+        (self.d / 'etc/init.d/client-35.alpha').unlink()
+        self.assertIn('unavailable', self.send(TARGET='init:client-35.alpha'))
+
+    def test_classic_and_procd(self):
+        self.service('classic', 'start () { :; }\nstop() { :; }')
+        self.service('proc', 'USE_PROCD="1"\nstart_service() { :; }')
+        self.service('orphan', 'start() { :; }')
+        self.service('setup', 'boot() { :; }')
+        self.service('app.bak.123')
+        self.service('hidden', '# start()\n# stop()')
+        self.service('app')
+        (self.d / 'etc/init.d/alias').symlink_to('app')
+        self.assertEqual(set(self.choices()), {'init:classic', 'init:proc', 'init:app',
+                                             'init:tachyon', 'net:vpn', 'pw2'})
 
     def test_reset_unrelated(self):
         self.assertEqual(self.send(button="reset"), "")

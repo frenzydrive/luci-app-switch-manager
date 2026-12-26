@@ -1,19 +1,71 @@
 #!/bin/sh
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
-# Only emit fixed identifiers and validated names. Never return UCI secrets.
+# Read-only. The UI and the hotplug worker use the exact same inventory.
 for file in /etc/hotplug.d/button/10-vpn-switch* /etc/rc.button/BTN_0; do
 	if [ -f "$file" ]; then echo conflict; break; fi
 done
 if uci -q show system | grep -qE "\.button='BTN_0'$"; then echo conflict; fi
-if [ -x /usr/share/passwall2/app.sh ]; then echo pw2; fi
+
+# The special Passwall2 adapter requires both the script and its UCI flag.
+pw=/usr/share/passwall2/app.sh
+if [ -f "$pw" ] && [ -x "$pw" ]; then
+	case "$(uci -q get 'passwall2.@global[0].enabled')" in
+		0|1) echo pw2 ;;
+	esac
+fi
+
+# Protect system services and management access. This blocklist contains no
+# list of supported applications. New apps need no registration or UI edits.
+set --
 for file in /etc/init.d/*; do
-	[ -f "$file" ] && [ -x "$file" ] || continue
+	[ -f "$file" ] && [ -x "$file" ] && [ ! -L "$file" ] || continue
 	name=${file##*/}
-	case "$name" in *[!A-Za-z0-9_-]*) continue ;; esac
 	case "$name" in
-		passwall|tachyon|tachyon-*|openclash|homeproxy|sing-box|singbox|openvpn|podkop|nikki|mihomo|xray|switch-?*)
-			printf 'init:%s\n' "$name" ;;
+		[!A-Za-z0-9_]*|*[!A-Za-z0-9_.+-]*|*..*|*.bak*|*.old|*.orig|*.disabled|*.opkg*|*.apk*) continue ;;
+		boot|bootcount|bootdone|done|fstab|gpio_switch|kmodloader|led|mountd|ubihealthd|umount|zram|zram-swap) continue ;;
+		dnsmasq|firewall|hostapd|network|netifd|odhcpd*|odhcp6c|packet_steering|relayd|unbound|wpa_supplicant|wpad) continue ;;
+		dropbear|httpd|luci|nginx|rpcd|sshd|ubus|ubusd|ucitrack|uhttpd|uhttpd-*) continue ;;
+		cron|haveged|irqbalance|log|logd|ntpd|ntpclient|procd|rngd|sysctl|sysfixtime|syslog|syslog-ng|sysntpd|system|urandom|urandom_seed|urngd|watchdog) continue ;;
+		passwall2) continue ;; # Dedicated UCI adapter above, never offer twice.
+		*-core|*-helper|*-watchdog|*-worker)
+			[ ! -x "/etc/init.d/${name%-*}" ] || continue ;;
+	esac
+	case "$name" in
+		switch-?*) printf 'init:%s\n' "$name" ;; # Explicit admin opt-in.
+		*) set -- "$@" "$file" ;;
 	esac
 done
-uci -q show network | sed -nE "s/^network\.([a-zA-Z0-9_]+)\.proto='(wireguard|amneziawg)'$/net:\1/p"
+
+# Read scripts once without sourcing, executing or probing their actions.
+# rc.common implements stop for procd services. Classic services need both
+# start() and stop(). Ignore boot-only hooks and stand-alone commands.
+if [ "$#" -gt 0 ]; then
+	awk '
+	function emit() {
+		if (common && ((procd && service) || (start && stop))) {
+			sub(/^.*\//, "", path)
+			print "init:" path
+		}
+	}
+	FNR == 1 {
+		emit()
+		path = FILENAME
+		common = /^#![ \t]*\/bin\/(a)?sh[ \t]+\/etc\/rc[.]common([ \t]|$)/
+		procd = service = start = stop = 0
+		next
+	}
+	!common { next }
+	/^[ \t]*(export[ \t]+)?USE_PROCD=["\047]?1["\047]?([ \t;#]|$)/ { procd = 1 }
+	/^[ \t]*start_service[ \t]*\([ \t]*\)/ { service = 1 }
+	/^[ \t]*start[ \t]*\([ \t]*\)/ { start = 1 }
+	/^[ \t]*stop[ \t]*\([ \t]*\)/ { stop = 1 }
+	END { emit() }
+	' "$@" || exit 1
+fi
+
+# These have their own category, separate from applications.
+if command -v ifup >/dev/null 2>&1 && command -v ifdown >/dev/null 2>&1; then
+	uci -q show network | sed -nE "s/^network\.([a-zA-Z0-9_]+)\.proto='(wireguard|amneziawg)'$/net:\1/p"
+fi
+exit 0

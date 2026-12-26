@@ -1,7 +1,7 @@
 # luci-app-switch-manager
 
 Configure the Cudy TR3000 v1 side switch in **LuCI → System → Switch Manager**.
-Version 0.1.0 is an experimental build. No hardware testing has been completed.
+Version 0.1.1 is an experimental build. No hardware testing has been completed.
 The default mode only logs events. Existing third-party handlers remain active.
 
 ## Быстрый старт
@@ -30,30 +30,35 @@ ssh root@ROUTER_IP 'sh -s' < tools/probe.sh
 новые действия, верни исходный обработчик на место и проверь состояние клиента.
 Не возвращай резервные копии в активный каталог.
 
-### Проверка сборки
+### Как формируется список
 
-После push в main открой **Actions → Check and build**. Задание test проверяет
-синтаксис и запускает тесты с имитацией OpenWrt. Далее SDK пытается собрать
-пакеты для OpenWrt 25.12.7 и 24.10.5. При успешной сборке скачай артефакт своей
-ветки, распакуй ZIP и проверь пакет перед установкой. Готовые APK/IPK в репозиторий
-не включены. Установка тестовых пакетов требует проверки их происхождения.
-Не отключай глобальную проверку подписей. Сборка зависит от наличия соответствующих
-образов SDK и репозиториев пакетов.
-
-Альтернативная сборка из корня уже настроенного OpenWrt SDK с LuCI в feeds:
+При открытии страницы и каждые 10 секунд менеджер читает исполняемые файлы
+в `/etc/init.d/`. Для проверки списка без установки можно выполнить из корня проекта
 
 ```sh
-mkdir -p package/luci-app-switch-manager
-cp -a /path/to/luci-app-switch-manager/{Makefile,root} package/luci-app-switch-manager/
-make defconfig
-make package/luci-app-switch-manager/compile V=s
+ssh root@ROUTER_IP 'sh -s' < root/usr/libexec/switch-manager-inventory
 ```
 
-Локальные тесты на Linux требуют Python 3 и Node.js.
+Сканирование не запускает службы. В меню попадают в том числе остановленные
+клиенты. Новые приложения с обычным init-скриптом OpenWrt обнаруживаются
+автоматически. Поддерживаются файлы rc.common с `start()` и `stop()` либо
+с `USE_PROCD=1` и `start_service()`. Скрипты с нестандартной обвязкой могут
+не определиться. Установку менеджер определяет по файлам управления,
+поэтому оставшийся после удаления рабочий init-скрипт может остаться в меню.
 
-```sh
-sh tests/check.sh
-```
+Основные системные службы исключены по имени. Вспомогательные службы с суффиксами
+`-core`, `-helper`, `-worker`, `-watchdog` скрыты при наличии основного
+исполняемого скрипта. В частности, пара tachyon и tachyon-core даёт один пункт
+Tachyon. При наличии отдельных VPN-интерфейсов или пользовательских скриптов
+появятся кнопки выбора категории.
+
+Если выбранное приложение исчезло, менеджер не выбирает другое автоматически.
+Перед сохранением и при событии BTN_0 список проверяется заново. Изменения
+в форме сохраняются только после явного подтверждения в LuCI. При установке
+прежнего приложения с тем же именем старая привязка в UCI снова заработает,
+если её не отключить.
+
+Инструкция по сборке находится в [BUILD.md](BUILD.md).
 
 ### Проверка на роутере после установки
 
@@ -70,7 +75,7 @@ sh tests/check.sh
 5. Для остановки автоматизации сними флажок и примени настройки. Установленное
    состояние службы и LED при этом сохраняется. Восстанови их вручную при необходимости.
 
-### Что поддерживает 0.1.0
+### Что поддерживает 0.1.1
 
 - Переключатель BTN_0. Для pressed и released можно раздельно выбрать действие.
   Reset не используется. Принудительной синхронизации при загрузке нет.
@@ -78,11 +83,9 @@ sh tests/check.sh
   `/usr/share/passwall2/app.sh`. Переключение параметра сохраняется во flash.
   При наличии незаписанных изменений Passwall2 операция пропускается (`pending-uci`).
   При ошибке запуска новое значение может остаться в UCI. Проверь его вручную.
-- Остальные клиенты используют start, stop и restart из /etc/init.d. Список
-  допустимых имён находится в `root/usr/libexec/switch-manager-inventory`.
-  В него входят tachyon, tachyon-*, passwall, openclash, homeproxy и другие.
-  У клиента должны быть настроены собственные параметры запуска. Адаптер
-  Tachyon для изменения внутренних настроек пока отсутствует.
+- Остальные клиенты используют start, stop и restart из /etc/init.d.
+  Настрой клиент заранее. Перед привязкой проверь, что его команды управляют
+  нужной функцией. Они могут управлять только фоновым процессом.
 - Дополнительные доверенные init-скрипты администратора с именем switch-*
   также появятся в списке. Доступ к изменению настроек выдавай только
   администраторам. В форме нет поля для произвольных команд.
@@ -98,6 +101,9 @@ sh tests/check.sh
 
 ## English
 
+The picker discovers installed rc.common services, including stopped applications.
+It refreshes every 10 seconds, on save and on switch events. Core system services
+are filtered out. Unconventional init scripts may require a wrapper.
 Run the read-only probe above before installation. Check for legacy hotplug
 handlers, including backup files. Install only a verified package for your branch.
 In monitor mode verify both positions before enabling actions. The status shows

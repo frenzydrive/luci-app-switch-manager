@@ -62,7 +62,7 @@ apply_event() {
 	esac
 	case "$target" in
 		none) report skipped; return 0 ;;
-		''|*[!a-zA-Z0-9_:-]*) report invalid-target; return 1 ;;
+		''|*[!a-zA-Z0-9_.+:-]*) report invalid-target; return 1 ;;
 	esac
 	printf '%s\n' "$choices" | grep -Fxq -e "$target" || { report unavailable; return 1; }
 	rc=0
