@@ -3,10 +3,10 @@
     "description": "Configure hardware switch actions",
     "read": {
       "uci": [ "switch_manager" ],
-      "ubus": { "file": [ "read", "exec" ] },
+      "ubus": { "file": [ "exec" ] },
       "file": {
         "/usr/libexec/switch-manager-inventory": [ "exec" ],
-        "/var/run/switch-manager/last": [ "read" ]
+        "/usr/libexec/switch-manager-last": [ "exec" ]
       }
     },
     "write": { "uci": [ "switch_manager" ] }

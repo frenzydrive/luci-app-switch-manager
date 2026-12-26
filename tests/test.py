@@ -17,9 +17,11 @@ class Switch(unittest.TestCase):
             (d / directory).mkdir(exist_ok=True, parents=True)
         self.worker = d / "usr/libexec/switch-manager"
         self.inventory = d / "usr/libexec/switch-manager-inventory"
+        self.last_reader = d / "usr/libexec/switch-manager-last"
         self.hotplug = d / "etc/hotplug.d/button/05-switch-manager"
-        for path in [self.worker, self.inventory, self.hotplug]:
+        for path in [self.worker, self.inventory, self.hotplug, self.last_reader]:
             data = path.read_text().replace("PATH=/usr/sbin:/usr/bin:/sbin:/bin", f"PATH={d}/bin:/usr/bin:/bin")
+            data = data.replace("/usr/bin/tachyon", str(d) + "/bin/tachyon")
             for prefix in ["/var/run/", "/etc/", "/usr/libexec/", "/usr/share/", "/sys/"]:
                 data = data.replace(prefix, str(d) + prefix)
             data = data.replace(r"\/etc\/rc[.]common", str(d).replace("/", r"\/") + r"\/etc\/rc[.]common")
@@ -44,6 +46,8 @@ case "$1 $2" in
 esac
 """)
         self.service("tachyon")
+        self.script("bin/pidof", '[ "$1" = tachyon ] && [ "$DAEMON_OFF" != 1 ]')
+        self.script("bin/tachyon", 'echo "core $*" >> "$CALLS"; exit "$FAIL"')
         self.script("etc/rc.common", 'name=${1##*/}; shift; echo "$name $*" >> "$CALLS"; exit "$FAIL"')
         self.script("bin/logger", "exit 0")
         self.script("bin/sleep", "exit 0")
@@ -131,10 +135,29 @@ esac
         self.assertIn("monitor", self.send(ENABLED="0"))
         self.assertEqual(self.log.read_text(), "")
 
-    def test_init(self):
+    def test_tachyon_core_only(self):
         self.assertIn("ok", self.send())
-        self.send("released")
-        self.assertEqual(self.log.read_text(), "tachyon start\ntachyon stop\n")
+        self.assertIn("ok", self.send("released"))
+        self.assertIn("ok", self.send(ON="restart"))
+        self.assertEqual(self.log.read_text(), "core start\ncore stop\ncore restart\n")
+
+    def test_no_service_fallback(self):
+        self.assertIn("error init:tachyon stop 4", self.send("released", FAIL="4"))
+        self.assertIn("tachyon-daemon-off", self.send("released", DAEMON_OFF="1"))
+        (self.d / "bin/tachyon").unlink()
+        self.assertIn("tachyon-cli-missing", self.send("released"))
+        self.assertEqual(self.log.read_text(), "core stop\n")
+
+    def test_last_event(self):
+        self.assertEqual(subprocess.check_output([self.last_reader]), b"")
+        event = self.send("released")
+        self.assertIn("released ok init:tachyon stop", event)
+        self.assertEqual(subprocess.check_output([self.last_reader], text=True), event)
+
+    def test_other_init(self):
+        self.service("myproxy")
+        self.assertIn("ok", self.send("released", TARGET="init:myproxy"))
+        self.assertEqual(self.log.read_text(), "myproxy stop\n")
 
     def test_bad_values(self):
         for target in ["init:network", "init:../etc", "init:x;reboot", "net:lan", "init:missing"]:

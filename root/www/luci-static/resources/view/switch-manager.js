@@ -8,7 +8,10 @@
 const cfg = 'switch_manager';
 const ru = /^ru/i.test(document.documentElement.lang || '');
 const tr = (en, russian) => ru ? russian : en;
-const readLast = () => fs.read('/var/run/switch-manager/last').then(s => s.trim()).catch(() => '');
+const readError = tr('Cannot read the last event', 'Не удалось прочитать последнее событие');
+const readLast = () => fs.exec('/usr/libexec/switch-manager-last', [])
+	.then(r => r.code === 0 ? (r.stdout || '').trim() : readError)
+	.catch(() => readError);
 const actionNames = {
 	start: tr('Start / bring up', 'Запустить / поднять'),
 	stop: tr('Stop / bring down', 'Остановить / отключить'),
@@ -185,9 +188,7 @@ return view.extend({
 		poll.add(function() {
 			return readLast().then(v => { last.textContent = v || empty; });
 		}, 3);
-		return m.render().then(function(node) {
-			node.appendChild(status);
-			return node;
-		});
+		// LuCI may redraw the map after Save. Keep the polled status outside it.
+		return m.render().then(node => E('div', {}, [node, status]));
 	}
 });

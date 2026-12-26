@@ -68,6 +68,13 @@ apply_event() {
 	rc=0
 	case "$target" in
 		pw2) passwall2 "$action" || rc=$? ;;
+		init:tachyon)
+			# Tachyon 2.x hosts its management UI in the daemon.
+			# Use the core lifecycle CLI exclusively, including on failure.
+			[ -x /usr/bin/tachyon ] || { report tachyon-cli-missing; return 1; }
+			pidof tachyon >/dev/null 2>&1 || { report tachyon-daemon-off; return 1; }
+			/usr/bin/tachyon "$action" || rc=$?
+			;;
 		init:*) "/etc/init.d/${target#init:}" "$action" || rc=$? ;;
 		net:*)
 			case "$action" in

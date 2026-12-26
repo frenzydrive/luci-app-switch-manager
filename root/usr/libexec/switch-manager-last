@@ -1,0 +1,5 @@
+#!/bin/sh
+# A missing file before the first event is normal. Fail on other read errors.
+file=/var/run/switch-manager/last
+[ -e "$file" ] || exit 0
+exec cat "$file"

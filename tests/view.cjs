@@ -34,7 +34,8 @@ async function render(lang, list, selected = 'none') {
         async parse() { return true; }
         async render() { return el('div', {}, [await fields.target.renderWidget('main', 1, selected)]); }
     }
-    const fs = { exec: async () => ({code: 0, stdout: list}), read: async () => 'pressed monitor' };
+    let last = {code: 0, stdout: ''};
+    const fs = { exec: async path => path.endsWith('-last') ? last : {code: 0, stdout: list} };
     const uci = {load: async () => ({})};
     const view = new Function('document','form','fs','uci','view','poll','E',source)(
         {documentElement: {lang}}, {Map}, fs, uci, {extend: v => v}, {add: (f, n) => { polls[n] = f; }}, el
@@ -44,7 +45,12 @@ async function render(lang, list, selected = 'none') {
     fields.enabled.current = '1';
     const select = fields.target.select;
     return {
-        fields, map, select, tabs: tree.children[0].children[0],
+        fields, map, select, tabs: tree.children[0].children[0].children[0],
+        event: async state => {
+            last = state;
+            await polls[3]();
+            return tree.children[1].children[1].textContent;
+        },
         set: next => { list = next; },
         refresh: polls[10],
         labels: () => select.children.filter(c => !c.hidden).map(c => c.children[0])
@@ -53,6 +59,9 @@ async function render(lang, list, selected = 'none') {
 (async () => {
     const page = await render('ru', 'init:tachyon\nnet:wg0\n', 'init:gone');
     assert.deepEqual(page.labels(), ['Tachyon']);
+    assert.equal(await page.event({code: 0, stdout: ''}), 'Событий пока нет');
+    assert.equal(await page.event({code: 1}), 'Не удалось прочитать последнее событие');
+    assert.equal(await page.event({code: 0, stdout: 'released ok init:tachyon stop'}), 'released ok init:tachyon stop');
     assert.equal(page.select.value, 'none');
     await assert.rejects(page.map.parse());
     page.select.value = 'init:tachyon';
