@@ -1,0 +1,19 @@
+#!/bin/sh
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+# Only emit fixed identifiers and validated names. Never return UCI secrets.
+for file in /etc/hotplug.d/button/10-vpn-switch* /etc/rc.button/BTN_0; do
+	if [ -f "$file" ]; then echo conflict; break; fi
+done
+if uci -q show system | grep -qE "\.button='BTN_0'$"; then echo conflict; fi
+if [ -x /usr/share/passwall2/app.sh ]; then echo pw2; fi
+for file in /etc/init.d/*; do
+	[ -f "$file" ] && [ -x "$file" ] || continue
+	name=${file##*/}
+	case "$name" in *[!A-Za-z0-9_-]*) continue ;; esac
+	case "$name" in
+		passwall|tachyon|tachyon-*|openclash|homeproxy|sing-box|singbox|openvpn|podkop|nikki|mihomo|xray|switch-?*)
+			printf 'init:%s\n' "$name" ;;
+	esac
+done
+uci -q show network | sed -nE "s/^network\.([a-zA-Z0-9_]+)\.proto='(wireguard|amneziawg)'$/net:\1/p"

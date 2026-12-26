@@ -1,0 +1,40 @@
+name: Check and build
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sh tests/check.sh
+  package:
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['25.12.7', '24.10.5']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: luci-app-switch-manager
+      - uses: openwrt/gh-action-sdk@main
+        env:
+          ARCH: aarch64_cortex-a53-${{ matrix.version }}
+          PACKAGES: luci-app-switch-manager
+          V: s
+      - uses: actions/upload-artifact@v4
+        with:
+          name: switch-manager-${{ matrix.version }}
+          if-no-files-found: error
+          path: |
+            bin/packages/**/luci-app-switch-manager*.apk
+            bin/packages/**/luci-app-switch-manager*.ipk

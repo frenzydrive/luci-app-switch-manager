@@ -1,0 +1,105 @@
+#!/bin/sh
+# This helper is called locally by hotplug. LuCI can only run the separate inventory helper.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+umask 022
+state=/var/run/switch-manager
+pw=/usr/share/passwall2/app.sh
+leds=/sys/class/leds
+inventory=/usr/libexec/switch-manager-inventory
+
+report() {
+	printf '%s %s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$event" "$1" > "$state/last.$$" &&
+		mv -f "$state/last.$$" "$state/last"
+	logger -t switch-manager "$event $1"
+}
+
+passwall2() {
+	# Avoid committing pending changes made by another client.
+	changes=$(uci -q changes passwall2) || return 1
+	[ -z "$changes" ] || return 2
+	key='passwall2.@global[0].enabled'
+	old=$(uci -q get "$key") || return 1
+	case "$old" in 0|1) ;; *) return 1 ;; esac
+	case "$1" in stop) value=0 ;; start|restart) value=1 ;; *) return 1 ;; esac
+	if [ "$old" != "$value" ]; then
+		uci -q set "$key=$value" || return 1
+		uci -q commit passwall2 || { uci -q revert "$key"; return 1; }
+	fi
+	"$pw" stop || return 1
+	[ "$value" = 1 ] || return 0
+	sleep 1
+	"$pw" start || return 1
+}
+
+show_led() {
+	red="$leds/red:power"
+	white="$leds/white:status"
+	[ -w "$red/trigger" ] && [ -w "$white/trigger" ] || return 1
+	if [ "$event" = pressed ]; then
+		grep -q heartbeat "$red/trigger" && grep -q heartbeat "$white/trigger" || return 1
+		echo heartbeat > "$red/trigger" && echo heartbeat > "$white/trigger" || return 1
+		[ -w "$white/invert" ] && echo 1 > "$white/invert"
+	else
+		echo none > "$red/trigger" && echo 0 > "$red/brightness" &&
+		echo none > "$white/trigger" && echo 1 > "$white/brightness"
+	fi
+}
+
+get_option() { uci -q get "switch_manager.main.$1"; }
+
+apply_event() {
+	case "$event" in pressed|released) ;; *) return 1 ;; esac
+	choices=$("$inventory") || { report inventory-error; return 1; }
+	if printf '%s\n' "$choices" | grep -qx conflict; then report conflict; return 0; fi
+	if [ "$(get_option enabled)" != 1 ]; then report monitor; return 0; fi
+	target=$(get_option target)
+	action=$(get_option "$event")
+	case "$action" in
+		none) report skipped; return 0 ;;
+		start|stop|restart) ;;
+		*) report invalid-action; return 1 ;;
+	esac
+	case "$target" in
+		none) report skipped; return 0 ;;
+		''|*[!a-zA-Z0-9_:-]*) report invalid-target; return 1 ;;
+	esac
+	printf '%s\n' "$choices" | grep -Fxq -e "$target" || { report unavailable; return 1; }
+	rc=0
+	case "$target" in
+		pw2) passwall2 "$action" || rc=$? ;;
+		init:*) "/etc/init.d/${target#init:}" "$action" || rc=$? ;;
+		net:*)
+			case "$action" in
+				start) ifup "${target#net:}" || rc=$? ;;
+				stop) ifdown "${target#net:}" || rc=$? ;;
+				*) report invalid-action; return 1 ;;
+			esac ;;
+		*) report invalid-target; return 1 ;;
+	esac
+	if [ "$rc" != 0 ]; then
+		if [ "$target:$rc" = pw2:2 ]; then report pending-uci; else report "error $target $action $rc"; fi
+		return 1
+	fi
+	if [ "$(get_option led)" = 1 ] && ! show_led; then
+		report "led-error $target $action"
+	else
+		report "ok $target $action"
+	fi
+}
+
+case "$1" in pressed|released) ;; *) exit 1 ;; esac
+mkdir -p "$state" || exit 1
+printf '%s\n' "$1" > "$state/request.$$" && mv -f "$state/request.$$" "$state/pending" || exit 1
+# One worker, latest position wins even if a service takes time to start.
+while mkdir "$state/lock" 2>/dev/null; do
+	trap 'rmdir "$state/lock" 2>/dev/null || :' EXIT
+	trap 'exit 1' INT TERM HUP
+	while mv "$state/pending" "$state/active" 2>/dev/null; do
+		read -r event < "$state/active"
+		apply_event
+	done
+	rmdir "$state/lock" || exit 1
+	trap - EXIT INT TERM HUP
+	[ -f "$state/pending" ] || break
+done

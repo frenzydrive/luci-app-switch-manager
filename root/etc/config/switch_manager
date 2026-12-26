@@ -1,0 +1,6 @@
+config switch 'main'
+	option enabled '0'
+	option target 'none'
+	option pressed 'start'
+	option released 'stop'
+	option led '0'
